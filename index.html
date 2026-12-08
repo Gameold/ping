@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Диагностика сети (Firebase + GitHub + Murka)</title>
+    <title>Диагностика задержек (Firebase + WebSocket)</title>
     <style>
         body { font-family: -apple-system, monospace; padding: 16px; background: #1e1e1e; color: #d4d4d4; font-size: 14px; }
         #log { white-space: pre-wrap; line-height: 1.6; }
@@ -11,18 +11,18 @@
         .err { color: #f44747; }
         .warn { color: #dcdcaa; }
         .info { color: #569cd6; }
+        .ping { color: #c586c0; font-weight: bold; }
         button { margin: 8px 0; padding: 12px 24px; cursor: pointer; background: #0e639c; color: white; border: none; border-radius: 6px; font-size: 16px; width: 100%; }
-        button:active { background: #1177bb; }
         button:disabled { background: #555; cursor: not-allowed; }
     </style>
 </head>
 <body>
-    <h3>🔍 Диагностика сети</h3>
-    <p>Firebase RTDB · GitHub · Murka</p>
-    <button id="runBtn" onclick="runAllTests()">▶ Запустить все тесты</button>
+    <h3>📡 Замер задержек (Ping)</h3>
+    <p>Firebase (Бельгия/США) · GitHub · WebSocket</p>
+    <button id="runBtn" onclick="runPingTests()">▶ Запустить замеры</button>
     <div id="log"></div>
 
-    <script type="module">
+    <script>
         const logEl = document.getElementById('log');
         const runBtn = document.getElementById('runBtn');
         const log = (msg, cls = '') => {
@@ -33,117 +33,125 @@
             logEl.scrollTop = logEl.scrollHeight;
         };
 
-        // Ваша конфигурация Firebase
+        // Ваша конфигурация
         const firebaseConfig = {
-            apiKey: "AIzaSyDcglHN5Z4gAVLhw89QHzPg2tOowNrp8po",
-            authDomain: "murpaner.firebaseapp.com",
             databaseURL: "https://murpaner-default-rtdb.europe-west1.firebasedatabase.app",
-            projectId: "murpaner",
-            storageBucket: "murpaner.firebasestorage.app",
-            messagingSenderId: "1068464058937",
-            appId: "1::web:1ee38e6074c95ab7be53e8",
-            measurementId: "G-0SV6QYZJHM"
+            projectId: "murpaner"
         };
 
-        // Универсальный тест доступности домена (fetch с таймаутом)
-        async function testDomain(name, url, timeoutMs = 8000) {
-            log(`>>> ${name}: ${url}`, 'info');
+        // ========== 1. HTTP Ping (через fetch) ==========
+        async function httpPing(name, url, timeoutMs = 8000) {
+            log(`⏳ HTTP Ping: ${name}...`, 'info');
             const start = performance.now();
             try {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), timeoutMs);
-                await fetch(url, { method: 'GET', mode: 'no-cors', signal: controller.signal });
+                // no-cors: мы не читаем ответ, только измеряем время соединения
+                await fetch(url, { method: 'GET', mode: 'no-cors', cache: 'no-store', signal: controller.signal });
                 clearTimeout(timer);
                 const elapsed = Math.round(performance.now() - start);
-                log(`✅ ${name}: соединение установлено за ${elapsed}ms`, 'ok');
+                log(`✅ HTTP Ping ${name}: ${elapsed} ms`, 'ping');
+                return elapsed;
             } catch (e) {
                 const elapsed = Math.round(performance.now() - start);
                 if (e.name === 'AbortError') {
-                    log(`❌ ${name}: ТАЙМАУТ (${elapsed}ms) — недоступен`, 'err');
+                    log(`❌ HTTP Ping ${name}: ТАЙМАУТ (${elapsed} ms)`, 'err');
                 } else {
-                    log(`❌ ${name}: ОШИБКА — ${e.message} (${elapsed}ms)`, 'err');
+                    log(`❌ HTTP Ping ${name}: ОШИБКА (${elapsed} ms) — ${e.message}`, 'err');
                 }
+                return null;
             }
         }
 
-        // Тест Firebase SDK (Realtime Database) с защитой от зависания
-        async function testFirebaseSDK() {
-            log('>>> Firebase SDK: подключение к RTDB...', 'info');
-            const timeoutPromise = new Promise((_, reject) => {
-                setTimeout(() => reject(new Error('SDK timeout')), 10000);
-            });
-            try {
-                const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
-                const { getDatabase, ref, get, child } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js');
-                const app = initializeApp(firebaseConfig);
-                const db = getDatabase(app);
+        // ========== 2. WebSocket Ping (время рукопожатия) ==========
+        function wsPing(name, wsUrl, timeoutMs = 10000) {
+            return new Promise((resolve) => {
+                log(`⏳ WebSocket: ${name}...`, 'info');
+                const start = performance.now();
+                let settled = false;
+                let ws = null;
+                const timer = setTimeout(() => {
+                    if (!settled) {
+                        settled = true;
+                        log(`❌ WebSocket ${name}: ТАЙМАУТ (${Math.round(performance.now() - start)} ms)`, 'err');
+                        try { if (ws) ws.close(); } catch(e) {}
+                        resolve(null);
+                    }
+                }, timeoutMs);
 
-                const snapshot = await Promise.race([
-                    get(child(ref(db), '/'), { shallow: true }),
-                    timeoutPromise
-                ]);
-
-                if (snapshot.exists()) {
-                    const keys = Object.keys(snapshot.val());
-                    log(`✅ Firebase SDK: УСПЕХ — ключи: ${keys.join(', ') || '(пусто)'}`, 'ok');
-                } else {
-                    log(`✅ Firebase SDK: УСПЕХ — корень пуст`, 'ok');
-                }
-            } catch (e) {
-                if (e.message === 'SDK timeout') {
-                    log('❌ Firebase SDK: ТАЙМАУТ — SDK не ответил за 10 секунд, соединение с базой зависло', 'err');
-                } else {
-                    log(`❌ Firebase SDK: ОШИБКА — code: ${e.code || 'N/A'}, message: ${e.message}`, 'err');
-                    if (e.code === 'PERMISSION_DENIED') {
-                        log('   → Это правила безопасности, а не сеть. Соединение работает.', 'warn');
-                    } else if (e.code === 'DATABASE_UNAVAILABLE') {
-                        log('   → Похоже на сетевую проблему или блокировку.', 'warn');
+                try {
+                    ws = new WebSocket(wsUrl);
+                    ws.onopen = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        const elapsed = Math.round(performance.now() - start);
+                        log(`✅ WebSocket ${name}: ${elapsed} ms`, 'ping');
+                        ws.close();
+                        resolve(elapsed);
+                    };
+                    ws.onerror = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        const elapsed = Math.round(performance.now() - start);
+                        log(`❌ WebSocket ${name}: ОШИБКА соединения (${elapsed} ms)`, 'err');
+                        resolve(null);
+                    };
+                } catch (e) {
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(timer);
+                        log(`❌ WebSocket ${name}: Исключение — ${e.message}`, 'err');
+                        resolve(null);
                     }
                 }
-            }
+            });
         }
 
-        async function runAllTests() {
+        async function runPingTests() {
             runBtn.disabled = true;
-            runBtn.textContent = '⏳ Тестирование...';
+            runBtn.textContent = '⏳ Замеры...';
             logEl.innerHTML = '';
-            log('🚀 Начало диагностики...', 'info');
-            log(`Время: ${new Date().toISOString()}`, 'info');
+            log('🚀 Начало замеров задержки...', 'info');
             log('---', 'info');
 
-            // 1. Firebase RTDB
-            await testDomain('Firebase RTDB', firebaseConfig.databaseURL + '/.json?shallow=true');
-            await new Promise(r => setTimeout(r, 500));
-            await testFirebaseSDK();
-            await new Promise(r => setTimeout(r, 500));
+            // --- HTTP замеры ---
+            // Ваш RTDB (Бельгия)
+            await httpPing('Ваш RTDB (Бельгия, europe-west1)', firebaseConfig.databaseURL + '/.json?shallow=true');
+            await new Promise(r => setTimeout(r, 300));
 
-            // 2. GitHub
-            await testDomain('GitHub.com', 'https://github.com');
-            await new Promise(r => setTimeout(r, 500));
-            await testDomain('Ваш репозиторий (github.com/Gameold/murka)', 'https://github.com/Gameold/murka');
-            await new Promise(r => setTimeout(r, 500));
-            await testDomain('GitHub Pages репозитория', 'https://gameold.github.io/murka/');
-            await new Promise(r => setTimeout(r, 500));
-            await testDomain('Raw GitHub (README)', 'https://raw.githubusercontent.com/Gameold/murka/main/README.md');
-            await new Promise(r => setTimeout(r, 500));
+            // Эталонный RTDB (США, Iowa us-central1) — публичный тестовый проект Firebase
+            await httpPing('Эталонный RTDB (США, us-central1)', 'https://firebase-public.firebaseio.com/.json?shallow=true');
+            await new Promise(r => setTimeout(r, 300));
 
-            // 3. Часто блокируемые домены
-            await testDomain('YouTube', 'https://www.youtube.com');
-            await new Promise(r => setTimeout(r, 500));
-            await testDomain('Telegram', 'https://telegram.org');
-            await new Promise(r => setTimeout(r, 500));
+            // Google / Firebase
+            await httpPing('Firebase Console (Google)', 'https://firebase.google.com');
+            await new Promise(r => setTimeout(r, 300));
 
-            // 4. Google DNS
-            await testDomain('Google DNS', 'https://dns.google');
+            // GitHub
+            await httpPing('GitHub.com', 'https://github.com');
+            await new Promise(r => setTimeout(r, 300));
 
             log('---', 'info');
-            log('📊 Диагностика завершена.', 'info');
-            log('💡 Firebase зелёный + YouTube красный = блокировки избирательны, база работает.', 'warn');
+
+            // --- WebSocket замеры ---
+            // Ваш RTDB WebSocket
+            const wsUrl = firebaseConfig.databaseURL.replace('https://', 'wss://') + '/.ws?ns=' + firebaseConfig.projectId + '&v=5';
+            await wsPing('Ваш RTDB WebSocket (Бельгия)', wsUrl);
+            await new Promise(r => setTimeout(r, 500));
+
+            // Публичный WebSocket-эхо для проверки, не режется ли WS-трафик в принципе
+            await wsPing('Публичный WebSocket (echo.websocket.org)', 'wss://echo.websocket.org');
+
+            log('---', 'info');
+            log('📊 Замеры завершены.', 'info');
+            log('💡 Если HTTP к Firebase быстрый, а WebSocket таймаутит — проблема в фильтрации WS-трафика.', 'warn');
 
             runBtn.disabled = false;
-            runBtn.textContent = '▶ Запустить все тесты';
+            runBtn.textContent = '▶ Запустить замеры';
         }
-        window.runAllTests = runAllTests;
+        window.runPingTests = runPingTests;
     </script>
 </body>
 </html>
