@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Диагностика задержек (Firebase + WebSocket)</title>
+    <title>Диагностика задержек (Firebase US + WebSocket)</title>
     <style>
         body { font-family: -apple-system, monospace; padding: 16px; background: #1e1e1e; color: #d4d4d4; font-size: 14px; }
         #log { white-space: pre-wrap; line-height: 1.6; }
@@ -18,7 +18,7 @@
 </head>
 <body>
     <h3>📡 Замер задержек (Ping)</h3>
-    <p>Firebase (Бельгия/США) · GitHub · WebSocket</p>
+    <p>Новая база (США) · WebSocket · Проблемная (Бельгия)</p>
     <button id="runBtn" onclick="runPingTests()">▶ Запустить замеры</button>
     <div id="log"></div>
 
@@ -33,20 +33,31 @@
             logEl.scrollTop = logEl.scrollHeight;
         };
 
-        // Ваша конфигурация
-        const firebaseConfig = {
+        // === КОНФИГУРАЦИЯ ===
+        // Новая база (США) — заполните своими значениями из консоли Firebase
+        const firebaseConfigNew = {
+            apiKey: "ВАШ_НОВЫЙ_API_KEY",
+            authDomain: "mur-2-540d1.firebaseapp.com",
+            databaseURL: "https://mur-2-540d1-default-rtdb.firebaseio.com",
+            projectId: "mur-2-540d1",
+            storageBucket: "mur-2-540d1.firebasestorage.app",
+            messagingSenderId: "ВАШ_НОВЫЙ_SENDER_ID",
+            appId: "ВАШ_НОВЫЙ_APP_ID"
+        };
+
+        // Старая база (Бельгия) — для сравнения
+        const firebaseConfigOld = {
             databaseURL: "https://murpaner-default-rtdb.europe-west1.firebasedatabase.app",
             projectId: "murpaner"
         };
 
-        // ========== 1. HTTP Ping (через fetch) ==========
+        // ========== 1. HTTP Ping ==========
         async function httpPing(name, url, timeoutMs = 8000) {
             log(`⏳ HTTP Ping: ${name}...`, 'info');
             const start = performance.now();
             try {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), timeoutMs);
-                // no-cors: мы не читаем ответ, только измеряем время соединения
                 await fetch(url, { method: 'GET', mode: 'no-cors', cache: 'no-store', signal: controller.signal });
                 clearTimeout(timer);
                 const elapsed = Math.round(performance.now() - start);
@@ -63,7 +74,7 @@
             }
         }
 
-        // ========== 2. WebSocket Ping (время рукопожатия) ==========
+        // ========== 2. WebSocket Ping ==========
         function wsPing(name, wsUrl, timeoutMs = 10000) {
             return new Promise((resolve) => {
                 log(`⏳ WebSocket: ${name}...`, 'info');
@@ -116,37 +127,50 @@
             log('🚀 Начало замеров задержки...', 'info');
             log('---', 'info');
 
-            // --- HTTP замеры ---
-            // Ваш RTDB (Бельгия)
-            await httpPing('Ваш RTDB (Бельгия, europe-west1)', firebaseConfig.databaseURL + '/.json?shallow=true');
+            // ===== НОВЫЕ БАЗЫ (США) — В НАЧАЛЕ =====
+            await httpPing('НОВАЯ RTDB (США, us-central1)', firebaseConfigNew.databaseURL + '/.json?shallow=true');
             await new Promise(r => setTimeout(r, 300));
 
-            // Эталонный RTDB (США, Iowa us-central1) — публичный тестовый проект Firebase
+            const wsUrlNew = firebaseConfigNew.databaseURL.replace('https://', 'wss://') + '/.ws?ns=' + firebaseConfigNew.projectId + '&v=5';
+            await wsPing('НОВАЯ RTDB WebSocket (США)', wsUrlNew);
+            await new Promise(r => setTimeout(r, 500));
+
+            // Эталонный RTDB (США) — для сравнения
             await httpPing('Эталонный RTDB (США, us-central1)', 'https://firebase-public.firebaseio.com/.json?shallow=true');
             await new Promise(r => setTimeout(r, 300));
 
-            // Google / Firebase
+            // Google / GitHub — контрольные точки
             await httpPing('Firebase Console (Google)', 'https://firebase.google.com');
             await new Promise(r => setTimeout(r, 300));
-
-            // GitHub
             await httpPing('GitHub.com', 'https://github.com');
+            await new Promise(r => setTimeout(r, 300));
+            await httpPing('Ваш репозиторий (github.com/Gameold/murka)', 'https://github.com/Gameold/murka');
+            await new Promise(r => setTimeout(r, 300));
+            await httpPing('GitHub Pages репозитория', 'https://gameold.github.io/murka/');
             await new Promise(r => setTimeout(r, 300));
 
             log('---', 'info');
 
-            // --- WebSocket замеры ---
-            // Ваш RTDB WebSocket
-            const wsUrl = firebaseConfig.databaseURL.replace('https://', 'wss://') + '/.ws?ns=' + firebaseConfig.projectId + '&v=5';
-            await wsPing('Ваш RTDB WebSocket (Бельгия)', wsUrl);
+            // ===== ПРОБЛЕМНЫЕ И ОСТАЛЬНЫЕ — В КОНЦЕ =====
+            await httpPing('СТАРАЯ RTDB (Бельгия, europe-west1)', firebaseConfigOld.databaseURL + '/.json?shallow=true');
+            await new Promise(r => setTimeout(r, 300));
+
+            const wsUrlOld = firebaseConfigOld.databaseURL.replace('https://', 'wss://') + '/.ws?ns=' + firebaseConfigOld.projectId + '&v=5';
+            await wsPing('СТАРАЯ RTDB WebSocket (Бельгия)', wsUrlOld);
             await new Promise(r => setTimeout(r, 500));
 
-            // Публичный WebSocket-эхо для проверки, не режется ли WS-трафик в принципе
             await wsPing('Публичный WebSocket (echo.websocket.org)', 'wss://echo.websocket.org');
+            await new Promise(r => setTimeout(r, 300));
+
+            await httpPing('YouTube', 'https://www.youtube.com');
+            await new Promise(r => setTimeout(r, 300));
+            await httpPing('Telegram', 'https://telegram.org');
+            await new Promise(r => setTimeout(r, 300));
+            await httpPing('Google DNS', 'https://dns.google');
 
             log('---', 'info');
             log('📊 Замеры завершены.', 'info');
-            log('💡 Если HTTP к Firebase быстрый, а WebSocket таймаутит — проблема в фильтрации WS-трафика.', 'warn');
+            log('💡 Если НОВАЯ (США) зелёная, а СТАРАЯ (Бельгия) красная — блокировка избирательна, переезд в США решил проблему.', 'warn');
 
             runBtn.disabled = false;
             runBtn.textContent = '▶ Запустить замеры';
