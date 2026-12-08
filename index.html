@@ -52,7 +52,6 @@
             try {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), timeoutMs);
-                // GET + no-cors: проверяет сетевое соединение, не требуя CORS-заголовков
                 await fetch(url, { method: 'GET', mode: 'no-cors', signal: controller.signal });
                 clearTimeout(timer);
                 const elapsed = Math.round(performance.now() - start);
@@ -67,29 +66,39 @@
             }
         }
 
-        // Тест Firebase SDK (Realtime Database)
+        // Тест Firebase SDK (Realtime Database) с защитой от зависания
         async function testFirebaseSDK() {
             log('>>> Firebase SDK: подключение к RTDB...', 'info');
+            const timeoutPromise = new Promise((_, reject) => {
+                setTimeout(() => reject(new Error('SDK timeout')), 10000);
+            });
             try {
                 const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
                 const { getDatabase, ref, get, child } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js');
                 const app = initializeApp(firebaseConfig);
                 const db = getDatabase(app);
-                const start = performance.now();
-                const snapshot = await get(child(ref(db), '/'), { shallow: true });
-                const elapsed = Math.round(performance.now() - start);
+
+                const snapshot = await Promise.race([
+                    get(child(ref(db), '/'), { shallow: true }),
+                    timeoutPromise
+                ]);
+
                 if (snapshot.exists()) {
                     const keys = Object.keys(snapshot.val());
-                    log(`✅ Firebase SDK: УСПЕХ за ${elapsed}ms — ключи: ${keys.join(', ') || '(пусто)'}`, 'ok');
+                    log(`✅ Firebase SDK: УСПЕХ — ключи: ${keys.join(', ') || '(пусто)'}`, 'ok');
                 } else {
-                    log(`✅ Firebase SDK: УСПЕХ за ${elapsed}ms — корень пуст`, 'ok');
+                    log(`✅ Firebase SDK: УСПЕХ — корень пуст`, 'ok');
                 }
             } catch (e) {
-                log(`❌ Firebase SDK: ОШИБКА — code: ${e.code || 'N/A'}, message: ${e.message}`, 'err');
-                if (e.code === 'PERMISSION_DENIED') {
-                    log('   → Это правила безопасности, а не сеть. Соединение работает.', 'warn');
-                } else if (e.code === 'DATABASE_UNAVAILABLE') {
-                    log('   → Похоже на сетевую проблему или блокировку.', 'warn');
+                if (e.message === 'SDK timeout') {
+                    log('❌ Firebase SDK: ТАЙМАУТ — SDK не ответил за 10 секунд, соединение с базой зависло', 'err');
+                } else {
+                    log(`❌ Firebase SDK: ОШИБКА — code: ${e.code || 'N/A'}, message: ${e.message}`, 'err');
+                    if (e.code === 'PERMISSION_DENIED') {
+                        log('   → Это правила безопасности, а не сеть. Соединение работает.', 'warn');
+                    } else if (e.code === 'DATABASE_UNAVAILABLE') {
+                        log('   → Похоже на сетевую проблему или блокировку.', 'warn');
+                    }
                 }
             }
         }
@@ -102,35 +111,29 @@
             log(`Время: ${new Date().toISOString()}`, 'info');
             log('---', 'info');
 
-            // 1. Firebase RTDB (основная база)
+            // 1. Firebase RTDB
             await testDomain('Firebase RTDB', firebaseConfig.databaseURL + '/.json?shallow=true');
             await new Promise(r => setTimeout(r, 500));
             await testFirebaseSDK();
             await new Promise(r => setTimeout(r, 500));
 
-            // 2. GitHub (общий домен)
+            // 2. GitHub
             await testDomain('GitHub.com', 'https://github.com');
             await new Promise(r => setTimeout(r, 500));
-
-            // 2b. Ваш конкретный репозиторий
             await testDomain('Ваш репозиторий (github.com/Gameold/murka)', 'https://github.com/Gameold/murka');
             await new Promise(r => setTimeout(r, 500));
-
-            // 2c. GitHub Pages репозитория (если включён)
             await testDomain('GitHub Pages репозитория', 'https://gameold.github.io/murka/');
             await new Promise(r => setTimeout(r, 500));
-
-            // 2d. Raw-контент (проверка CDN GitHub)
             await testDomain('Raw GitHub (README)', 'https://raw.githubusercontent.com/Gameold/murka/main/README.md');
             await new Promise(r => setTimeout(r, 500));
 
-            // 3. Домены, которые в РФ часто страдают от блокировок
+            // 3. Часто блокируемые домены
             await testDomain('YouTube', 'https://www.youtube.com');
             await new Promise(r => setTimeout(r, 500));
             await testDomain('Telegram', 'https://telegram.org');
             await new Promise(r => setTimeout(r, 500));
 
-            // 4. Google DNS (проверка инфраструктуры Google)
+            // 4. Google DNS
             await testDomain('Google DNS', 'https://dns.google');
 
             log('---', 'info');
